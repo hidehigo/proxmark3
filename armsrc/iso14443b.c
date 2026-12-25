@@ -739,7 +739,7 @@ static RAMFUNC int Handle14443bSampleFromReader(uint8_t bit) {
 // Assume that we're called with the SSC (to the FPGA) and ADC path set
 // correctly.
 //-----------------------------------------------------------------------------
-static bool GetIso14443bCommandFromReader(uint8_t *received, uint16_t *len, bool *field_lost) {
+static bool GetIso14443bCommandFromReader(uint8_t *received, uint16_t received_max, uint16_t *len, bool *field_lost) {
     // Set FPGA mode to "simulated ISO 14443B tag", no modulation (listen
     // only, since we are receiving, not transmitting).
     // Signal field is off with the appropriate LED
@@ -748,6 +748,9 @@ static bool GetIso14443bCommandFromReader(uint8_t *received, uint16_t *len, bool
 
     // Now run a `software UART' on the stream of incoming samples.
     Uart14bInit(received);
+    // Override the default MAX_FRAME_SIZE limit so the demodulator can accept
+    // command APDUs longer than 256 bytes (e.g. a 263-byte SET SESSION KEY).
+    Uart.byteCntMax = received_max;
 
     *field_lost = false;
     AdcSetupRssiChannel(ADC_RSSI_CH_HF);
@@ -940,7 +943,7 @@ static int sim14b_client_answer(uint8_t *ans, uint16_t *ans_len, uint8_t *buf, b
 
             uint16_t len = 0;
             bool field_lost = false;
-            if (GetIso14443bCommandFromReader(buf, &len, &field_lost) == false) {
+            if (GetIso14443bCommandFromReader(buf, MAX_FRAME_SIZE, &len, &field_lost) == false) {
                 // a client answer waits for the reader's frame
                 if (field_lost || BUTTON_PRESS() || data_available() == false) {
                     return PM3_EOPABORTED;
@@ -1060,7 +1063,12 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
 
     const tosend_t *ts = get_tosend();
 
-    uint8_t *receivedCmd = BigBuf_calloc(MAX_FRAME_SIZE);
+    // Command APDUs from the reader can exceed MAX_FRAME_SIZE (256 bytes).
+    // A Type B SET SESSION KEY carries 263 bytes of APDU data, which with the
+    // ISO 14443-4 PCB byte and CRC totals 266 bytes.  Use a larger buffer so
+    // the demodulator does not silently discard such frames.
+    static const uint16_t SIM14B_CMD_MAX = 512;
+    uint8_t *receivedCmd = BigBuf_calloc(SIM14B_CMD_MAX);
 
     // the last block sent, for rule 11
     uint8_t *last = BigBuf_calloc(MAX_FRAME_SIZE);
@@ -1120,7 +1128,7 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
 
         // Get reader command, the receiver watches the field while it listens
         bool field_lost = false;
-        if (GetIso14443bCommandFromReader(receivedCmd, &len, &field_lost) == false) {
+        if (GetIso14443bCommandFromReader(receivedCmd, SIM14B_CMD_MAX, &len, &field_lost) == false) {
             if (field_lost) {
                 // the PICC lost its power, a halted one included
                 cardSTATE = SIM_POWER_OFF;
